@@ -11,7 +11,7 @@
 // ĐỊNH NGHĨA CHÂN SERVO VÀ BUZZER
 // ==========================================
 #define PIN_SERVO_1        48   // Chân tín hiệu Servo khóa ngăn 1
-#define PIN_SERVO_2        45   // Chân tín hiệu Servo khóa ngăn 2
+#define PIN_SERVO_2        40   // Chân tín hiệu Servo khóa ngăn 2
 #define PIN_BUZZER         47   // Chân điều khiển còi Buzzer
 
 // GÓC QUAY CỦA SERVO

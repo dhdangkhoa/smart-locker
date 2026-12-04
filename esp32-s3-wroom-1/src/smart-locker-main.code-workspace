@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": "../../.."
+		},
+		{
+			"name": "esp32-s3-wroom-1",
+			"path": ".."
+		}
+	],
+	"settings": {}
+}

@@ -6,7 +6,19 @@
 #include "lcd.h"
 
 // Chân đánh thức khỏi Light Sleep (Nút nguồn PIN_BTN_PWR - GPIO 1)
-#define WAKEUP_PIN PIN_BTN_PWR 
+#if USE_POWER_BUTTON
+#define WAKEUP_PIN PIN_BTN_PWR
+#endif
+// Bật/tắt camera + quét QR. Kit ESP32-S3 WROOM N16R8 CAM: để 1. Đặt 0 khi board không có camera.
+#ifndef USE_CAMERA
+#define USE_CAMERA 1
+#endif
+
+// Camera chiếm GPIO 4-13, 15-18 nên keypad phải đi qua PCF8574 (KEYPAD_DIRECT_GPIO = 0).
+#if USE_CAMERA && KEYPAD_DIRECT_GPIO
+#error "USE_CAMERA=1 khong di cung KEYPAD_DIRECT_GPIO=1 (trung chan GPIO 4-7, 15-18)"
+#endif
+
 #define SCAN_TIMEOUT_MS 10000 
 #define KEYPAD_TIMEOUT_MS 15000
 
@@ -34,14 +46,23 @@ static uint8_t keypadBufLen = 0;
 volatile bool isAwake = true;
 volatile unsigned long wakeUpTimer = 0;
 
+#if USE_POWER_BUTTON
 void setupWakeupPin() {
     pinMode(WAKEUP_PIN, INPUT_PULLUP);
     gpio_wakeup_enable((gpio_num_t)WAKEUP_PIN, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
 }
+#endif
 
 // S1: Ngủ (Light Sleep) và chờ ngắt đánh thức (IDLE Interrupt)
 void enterSleepState() {
+#if !USE_POWER_BUTTON
+    // Không có nút đánh thức -> không ngủ, chỉ vẽ lại màn hình chờ rồi về S2
+    wakeUpTimer = millis();
+    LCDReady(g_slots[0].has_parcel, g_slots[1].has_parcel);
+    currentState = S2_WAIT_INPUT;
+    return;
+#else
     isAwake = false;
     QR_SetScanningEnabled(false);
 
@@ -50,8 +71,8 @@ void enterSleepState() {
 
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    lcd.clear();
-    lcd.noBacklight();
+    LCDClear();
+    LCDSetBacklight(false);
 
     // Chờ người dùng nhả nút đánh thức nếu đang giữ
     while (digitalRead(WAKEUP_PIN) == LOW) {
@@ -69,10 +90,11 @@ void enterSleepState() {
     QR_ClearCode();
 
     wakeUpTimer = millis();
-    lcd.backlight();
+    LCDSetBacklight(true);
     LCDReady(g_slots[0].has_parcel, g_slots[1].has_parcel);
 
     currentState = S2_WAIT_INPUT;
+#endif
 }
 
 void setup() {
@@ -82,29 +104,37 @@ void setup() {
     Serial.println("   SMART LOCKER SYSTEM - KHOI DONG (S0_INIT)     ");
     Serial.println("==================================================");
 
+#if USE_POWER_BUTTON
     setupWakeupPin();
+#endif
 
     // 1. Khởi tạo toàn bộ ngoại vi phần cứng
     Locker_Init();
     Keypad_Init();
     LCDInit();
 
+#if USE_CAMERA
     if (!initCamera()) {
-        Serial.println("[Camera] Khoi tao camera that bai!");
-        return;
-    }
-    configureSensor();
+        // Không dừng setup: keypad / ToF / servo vẫn dùng được, chỉ không quét được QR
+        LCDShowError("Camera loi!", "Xem Serial Monitor");
+        delay(2000);
+    } else {
+        configureSensor();
 
-    // 2. Tạo task quét QR chạy độc lập trên Core 1
-    xTaskCreatePinnedToCore(
-        qrScannerTask,    // Hàm task
-        "qrScannerTask",  // Tên task
-        1024 * 24,        // Kích thước stack
-        NULL,             // Tham số
-        5,                // Độ ưu tiên
-        NULL,             // Task handle
-        1                 // Chạy trên Core 1
-    );
+        // 2. Tạo task quét QR chạy độc lập trên Core 1
+        xTaskCreatePinnedToCore(
+            qrScannerTask,    // Hàm task
+            "qrScannerTask",  // Tên task
+            1024 * 24,        // Kích thước stack
+            NULL,             // Tham số
+            5,                // Độ ưu tiên
+            NULL,             // Task handle
+            1                 // Chạy trên Core 1
+        );
+    }
+#else
+    Serial.println("[Camera] TAT (USE_CAMERA = 0) -> khong quet QR, chi test LCD/ToF/Keypad/Servo.");
+#endif
 
     // 3. S0: Đọc Flash để khôi phục trạng thái các ngăn tủ
     syncSlotsFromFlash();
@@ -118,7 +148,58 @@ void setup() {
     currentState = S2_WAIT_INPUT;
 }
 
+// ==============================================================================
+// LỆNH TEST QUA SERIAL (dùng được cả khi có camera): gõ lệnh vào Serial Monitor (115200, kết thúc bằng Enter)
+//   QR MaDH:123 NVGH:NV1 KH:456   -> giả lập quét QR giao hàng
+//   KEYLEARN                      -> tự dò dây keypad <-> PCF8574
+//   TOF                           -> in 5 lần đo khoảng cách của 2 ToF (chỉnh ngưỡng)
+//   LIST                          -> in các đơn đang lưu trong flash
+//   CLEAR                         -> xóa toàn bộ đơn trong flash
+// ==============================================================================
+static void pollSerialCommands() {
+    static char line[96];
+    static uint8_t len = 0;
+
+    while (Serial.available()) {
+        char ch = (char)Serial.read();
+        if (ch == '\r') continue;
+        if (ch != '\n') {
+            if (len < sizeof(line) - 1) line[len++] = ch;
+            continue;
+        }
+        line[len] = '\0';
+        len = 0;
+
+        if (strncmp(line, "QR ", 3) == 0) {
+            QRCode_Data d = processReadData((const uint8_t*)(line + 3), strlen(line + 3));
+            if (strlen(d.MaDH) == 0) {
+                Serial.println("[TEST] Sai dinh dang. Vi du: QR MaDH:123 NVGH:NV1 KH:456");
+            } else if (currentState == S2_WAIT_INPUT) {
+                Serial.printf("[TEST] Gia lap QR: MaDH=%s NVGH=%s KH=%s\n", d.MaDH, d.NVGH, d.KH);
+                QR_InjectCode(d);
+            } else {
+                Serial.println("[TEST] He thong dang ban, thu lai khi o man hinh cho.");
+            }
+        } else if (strcmp(line, "KEYLEARN") == 0) {
+            Keypad_Learn();
+        } else if (strcmp(line, "TOF") == 0) {
+            for (uint8_t sl = 1; sl <= 2; sl++) {
+                Serial.printf("[TEST] ToF Ngan %d:", sl);
+                for (uint8_t k = 0; k < 5; k++) Serial.printf(" %d", Sensor_GetDistanceMM(sl));
+                Serial.printf(" mm (-1: ngoai tam, -2: cam bien loi; nguong %d mm)\n", TOF_PARCEL_THRESHOLD_MM);
+            }
+        } else if (strcmp(line, "LIST") == 0) {
+            printAllPackageData();
+        } else if (strcmp(line, "CLEAR") == 0) {
+            clearAllPackageData();
+            syncSlotsFromFlash();
+            LCDReady(g_slots[0].has_parcel, g_slots[1].has_parcel);
+        }
+    }
+}
+
 void loop() {
+    pollSerialCommands();
     switch (currentState) {
 
         // ======================================================================
@@ -135,8 +216,12 @@ void loop() {
         case S2_WAIT_INPUT: {
             // Kiểm tra Timeout: Quá 10s không có thao tác -> Vào Light Sleep (S2 -> S1)
             if (millis() - wakeUpTimer > SCAN_TIMEOUT_MS) {
+#if USE_POWER_BUTTON
                 Serial.println("[S2 -> S1] Timeout 10s khong co thao tac. Chuyen sang S1 (Ngu).");
                 currentState = S1_SLEEP;
+#else
+                wakeUpTimer = millis(); // Khong co nut danh thuc -> o lai S2, khong ngu
+#endif
                 break;
             }
 
@@ -264,13 +349,20 @@ void loop() {
                         currentFlag = 1; // flag = 1: Nhận hàng
                         Serial.printf("[S4 -> S5] Tim thay don '%s' tai Ngan %d! flag = 1. Chuyen sang S5.\n",
                                       currentOrder.MaDH, currentSlot);
+                        // Theo smart-locker-main: hiện "Tim thay don!" + mã đơn, không kêu thêm
+                        // (Servo_Unlock ở S5 đã kêu 1 tiếng khi mở chốt).
                         LCDShowError("Tim thay don!", currentOrder.MaDH);
                         delay(1200);
+                        // Bản cũ:
+                        // LCDShowOpenCabinet(currentSlot);   // "MO TU x"
+                        // Buzzer_Beep(100);
+                        // delay(1500);
                         currentState = S5_DOOR_PROCESS;
                         break;
                     } else {
                         Serial.printf("[S4 -> S2] Khong tim thay don voi ma: '%s'!\n", keypadBuffer);
-                        LCDShowError("Sai ma don hang!", "Khong tim thay");
+                        LCDShowError("Sai ma don hang!", "Khong tim thay");   // theo smart-locker-main
+                        // Bản cũ: LCDShowWrongPassword();   // "NHAP SAI MAT KHAU"
                         Buzzer_Beep(400);
                         delay(2000);
                         wakeUpTimer = millis();

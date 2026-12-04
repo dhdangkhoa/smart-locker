@@ -1,7 +1,6 @@
 #ifndef QRCODE_READER_H
 #define QRCODE_READER_H
 
-#include <quirc.h>
 #include <Arduino.h>
 #include "esp_camera.h"
 #include "rw_to_flash.h"
@@ -14,6 +13,7 @@ extern volatile unsigned long wakeUpTimer;
 bool QR_HasNewCode(QRCode_Data &outData);
 void QR_ClearCode(void);
 void QR_SetScanningEnabled(bool enabled);
+void QR_InjectCode(const QRCode_Data &data);   // Giả lập đã quét QR (dùng khi test không camera)
 
 void qrScannerTask(void *pvParameters);
 

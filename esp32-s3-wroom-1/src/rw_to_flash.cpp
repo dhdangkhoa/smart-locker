@@ -5,24 +5,26 @@
 
 static Preferences preferences;
 
+// Tách "MaDH:xxx NVGH:yyy KH:zzz" -> 3 trường. Mỗi trường tối đa 15 ký tự (cắt bớt, KHÔNG tràn bộ đệm).
 QRCode_Data processReadData(const uint8_t payload[], int payload_len) {
-    char savedData[64];
-    int j = 0;
-    for (int i = 0; i < payload_len && j < (int)sizeof(savedData) - 1; i++) {
-        if (payload[i] == ':') {
-            i++;
-            while (i < payload_len && payload[i] != ' ' && j < (int)sizeof(savedData) - 1) {
-                savedData[j++] = static_cast<char>(payload[i++]);      
-            }
-            savedData[j++] = ' ';
-        }
-    }
-    savedData[j] = '\0';
-
     QRCode_Data qr;
     memset(&qr, 0, sizeof(qr));
-    std::stringstream ss(savedData);
-    ss >> qr.MaDH >> qr.NVGH >> qr.KH;
+    char *fields[3] = { qr.MaDH, qr.NVGH, qr.KH };
+    int nf = 0;
+
+    for (int i = 0; i < payload_len && nf < 3; i++) {
+        if (payload[i] == ':') {
+            int k = 0;
+            i++;
+            while (i < payload_len && payload[i] != ' ' && payload[i] != '\r' &&
+                   payload[i] != '\n' && payload[i] != '\0') {
+                if (k < 15) fields[nf][k++] = static_cast<char>(payload[i]);
+                i++;
+            }
+            fields[nf][k] = '\0';
+            nf++;
+        }
+    }
     qr.slot_id = 0;
     return qr;
 }

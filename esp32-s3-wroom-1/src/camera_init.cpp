@@ -1,11 +1,14 @@
 #include "camera_init.h"
+#include <Arduino.h>
 
 bool initCamera() {
   camera_config_t config = {};
 
   // Map pin definitions loaded from board_config.h
-  config.ledc_channel = LEDC_CHANNEL_0;
-  config.ledc_timer   = LEDC_TIMER_0;
+  // XCLK của camera dùng LEDC kênh 7 / timer 3. ESP32Servo dùng kênh 0,1 / timer 0..2,
+  // nên hai bên không đạp lên nhau (nếu trùng, servo chuyển động sẽ làm camera mất xung XCLK).
+  config.ledc_channel = LEDC_CHANNEL_7;
+  config.ledc_timer   = LEDC_TIMER_3;
   config.pin_d0       = Y2_GPIO_NUM;
   config.pin_d1       = Y3_GPIO_NUM;
   config.pin_d2       = Y4_GPIO_NUM;
@@ -33,12 +36,20 @@ bool initCamera() {
   config.fb_count     = 2;                  
 
   esp_err_t err = esp_camera_init(&config);
-  return (err == ESP_OK);
+  if (err != ESP_OK) {
+    Serial.printf("[Camera] KHOI TAO THAT BAI: %s (0x%x)\n", esp_err_to_name(err), (unsigned)err);
+    Serial.println("[Camera] Kiem tra cap FPC camera (gai khoa nhua den) va chan SCCB GPIO 4/5.");
+    return false;
+  }
+  Serial.println("[Camera] OK (GRAYSCALE QVGA 320x240)");
+  return true;
 }
 
 
 void configureSensor() {
   sensor_t *s = esp_camera_sensor_get();
   if (!s) return;
-  s->set_framesize(s, FRAMESIZE_QVGA); 
+  s->set_framesize(s, FRAMESIZE_QVGA);
+  s->set_hmirror(s, CAM_HMIRROR);
+  s->set_vflip(s, CAM_VFLIP);
 }
